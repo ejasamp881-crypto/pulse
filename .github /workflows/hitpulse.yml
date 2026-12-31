@@ -1,0 +1,168 @@
+name: Build HitPulse
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil SDK AML
+        run: |
+          git clone https://github.com/RusJJ/AndroidModLoader aml
+          git -C aml checkout 69451dcf99c00b25a666e40cebf990551bb6d145
+
+      - name: Tulis kode plugin
+        run: |
+          cat > aml/plugin.cpp <<'CPP'
+          #include <mod/amlmod.h>
+          #include <mod/logger.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <sys/stat.h>
+          #include <time.h>
+          #include <string>
+
+          MYMOD(net.sgs.hitpulse, SGS HitPulse, 1.0, SugusHytam)
+
+          static float kecerahan = 1.0f;
+          struct Warna { uint8_t r, g, b, a; };
+
+          static void* (*FindPlayerPed)(int) = NULL;
+          static const uint32_t LAMA = 400; // milidetik
+          static void* (*ForAllAtomics)(void*, void* (*)(void*, void*), void*) = NULL;
+          static void* (*ForAllMaterials)(void*, void* (*)(void*, void*), void*) = NULL;
+
+          // Daftar karakter yang sedang berkedip
+          struct Kena { void* ped; uint32_t waktu; };
+          static Kena daftar[16] = {};
+
+          static uint32_t Ms()
+          {
+              timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+              return t.tv_sec * 1000u + t.tv_nsec / 1000000u;
+          }
+
+          static void Tandai(void* ped)
+          {
+              int pilih = 0;
+              for(int i = 0; i < 16; ++i)
+              {
+                  if(daftar[i].ped == ped) { pilih = i; break; }
+                  if(daftar[i].waktu < daftar[pilih].waktu) pilih = i;
+              }
+              daftar[pilih].ped = ped; daftar[pilih].waktu = Ms();
+          }
+
+          static bool (*DamageOrig)(void*, void*, void*, int, int, int, int) = NULL;
+          static bool Damage(void* weapon, void* korban, void* pelaku, int jenis, int dmg, int bagian, int arah)
+          {
+              bool r = DamageOrig(weapon, korban, pelaku, jenis, dmg, bagian, arah);
+              void* aku = FindPlayerPed(-1);
+              if(aku && korban && (korban == aku || pelaku == aku)) Tandai(korban);
+              return r;
+          }
+
+          // Darah kita berkurang (di SA-MP damage dari pemain lain datang dari server)
+          static void CekDarah(void* aku)
+          {
+              static void* lalu = NULL; static float darah = 0;
+              float d = *(float*)((char*)aku + 0x544);
+              if(aku == lalu && d < darah - 0.5f && d >= 0.0f && darah <= 1000.0f) Tandai(aku);
+              lalu = aku; darah = d;
+          }
+
+          // Warnai semua bagian badan, lalu kembalikan setelah digambar
+          struct Simpan { Warna* warna; Warna asliWarna; uint32_t* flags; uint32_t asliFlags; };
+          static Simpan simpan[96];
+          static int jumlah = 0;
+          static uint8_t redup = 0; // komponen hijau/biru: 0 = merah paling terang
+
+          static void* Bahan(void* mat, void* geoFlags)
+          {
+              if(jumlah >= 96) return mat;
+              Simpan& s = simpan[jumlah++];
+              s.warna = (Warna*)((char*)mat + 4); s.asliWarna = *s.warna;
+              s.flags = (uint32_t*)geoFlags; s.asliFlags = *s.flags;
+              *s.warna = {255, redup, redup, s.asliWarna.a};
+              return mat;
+          }
+          static void* Bagian(void* atomic, void*)
+          {
+              void* geo = *(void**)((char*)atomic + 0x18);
+              if(!geo) return atomic;
+              uint32_t* flags = (uint32_t*)((char*)geo + 8);
+              int awal = jumlah;
+              ForAllMaterials(geo, Bahan, flags);
+              if(jumlah > awal) *flags |= 0x40; // pakai warna material
+              return atomic;
+          }
+
+          static void (*PedRenderOrig)(void*) = NULL;
+          static void PedRender(void* ped)
+          {
+              void* aku = FindPlayerPed(-1);
+              if(ped == aku) CekDarah(aku);
+              uint32_t umur = LAMA;
+              for(const Kena& k : daftar) if(k.ped == ped && k.waktu) { umur = Ms() - k.waktu; break; }
+              void* rw = *(void**)((char*)ped + 0x18);
+              if(umur >= LAMA || !rw || *(uint8_t*)rw != 2 || kecerahan <= 0.0f) { PedRenderOrig(ped); return; }
+              float kuat = (kecerahan > 1.0f ? 1.0f : kecerahan) * (1.0f - 0.5f * umur / LAMA);
+              redup = (uint8_t)(255.0f * (1.0f - kuat));
+              jumlah = 0;
+              ForAllAtomics(rw, Bagian, NULL);
+              PedRenderOrig(ped);
+              while(jumlah > 0) { Simpan& s = simpan[--jumlah]; *s.warna = s.asliWarna; *s.flags = s.asliFlags; }
+          }
+
+          static void BacaConfig()
+          {
+              std::string dir = std::string(aml->GetAndroidDataPath()) + "/configs";
+              mkdir(dir.c_str(), 0777);
+              std::string path = dir + "/SGShitpulse.ini";
+              FILE* f = fopen(path.c_str(), "r");
+              if(!f)
+              {
+                  if((f = fopen(path.c_str(), "w")))
+                  {
+                      fputs("CREDIT = @SugusHytam\nVERSION = 1.0\nPLATFORM = x32\n"
+                            "SALURAN =https://whatsapp.com/channel/0029VbDb9Yl6LwHckiSc662M\n"
+                            "__________________________________\nkecerahan pulse = 1.0\n", f);
+                      fclose(f);
+                  }
+                  return;
+              }
+              char line[160];
+              while(fgets(line, sizeof(line), f)) sscanf(line, "kecerahan pulse = %f", &kecerahan);
+              fclose(f);
+              if(kecerahan < 0.0f) kecerahan = 0.0f;
+              if(kecerahan > 2.0f) kecerahan = 2.0f;
+          }
+
+          ON_MOD_LOAD()
+          {
+              logger->SetTag("SGSHitPulse");
+              BacaConfig();
+              void* game = aml->GetLibHandle("libGTASA.so");
+              if(!game) return;
+              FindPlayerPed = (void* (*)(int))aml->GetSym(game, "_Z13FindPlayerPedi");
+              ForAllAtomics = (void* (*)(void*, void* (*)(void*, void*), void*))aml->GetSym(game, "_Z20RpClumpForAllAtomicsP7RpClumpPFP8RpAtomicS2_PvES3_");
+              ForAllMaterials = (void* (*)(void*, void* (*)(void*, void*), void*))aml->GetSym(game, "_Z25RpGeometryForAllMaterialsP10RpGeometryPFP10RpMaterialS2_PvES3_");
+              uintptr_t dmg = aml->GetSym(game, "_ZN7CWeapon19GenerateDamageEventEP4CPedP7CEntity11eWeaponTypei14ePedPieceTypesi");
+              uintptr_t draw = aml->GetSym(game, "_ZN4CPed6RenderEv");
+              if(!FindPlayerPed || !ForAllAtomics || !ForAllMaterials || !dmg || !draw) { logger->Error("Fungsi game tidak ketemu"); return; }
+              aml->Hook((void*)dmg, (void*)Damage, (void**)&DamageOrig);
+              aml->Hook((void*)draw, (void*)PedRender, (void**)&PedRenderOrig);
+              logger->Info("SGS HitPulse aktif");
+          }
+          CPP
+
+      - name: Compile 32-bit
+        run: |
+          cd aml
+          CXX=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang++
+          $CXX -shared -fPIC -O2 -std=c++17 -mfloat-abi=softfp -static-libstdc++ -I. \
+            plugin.cpp mod/logger.cpp -llog -ldl -o libSGSHitPulse.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SGSHitPulse
+          path: aml/libSGSHitPulse.so
