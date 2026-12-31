@@ -52,10 +52,11 @@ jobs:
               daftar[pilih].ped = ped; daftar[pilih].waktu = Ms();
           }
 
-          static bool (*DamageOrig)(void*, void*, void*, int, int, int, int) = NULL;
-          static bool Damage(void* weapon, void* korban, void* pelaku, int jenis, int dmg, int bagian, int arah)
+          // Fungsi ini statis: parameter pertama = korban, kedua = pelaku
+          static bool (*DamageOrig)(void*, void*, int, int, int, int) = NULL;
+          static bool Damage(void* korban, void* pelaku, int jenis, int dmg, int bagian, int arah)
           {
-              bool r = DamageOrig(weapon, korban, pelaku, jenis, dmg, bagian, arah);
+              bool r = DamageOrig(korban, pelaku, jenis, dmg, bagian, arah);
               void* aku = FindPlayerPed(-1);
               if(aku && korban && (korban == aku || pelaku == aku)) Tandai(korban);
               return r;
